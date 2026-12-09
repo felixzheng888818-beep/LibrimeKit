@@ -37,14 +37,28 @@ grep -n -E "CMAKE_OSX_ARCHITECTURES|CODE_SIGNING|PLATFORM=" ${RIME_ROOT}/librime
 rm -rf ${RIME_ROOT}/librime/plugins/lua
 echo "--- imfuxiao/librime-lua refs"
 git ls-remote --symref https://github.com/imfuxiao/librime-lua || true
-LUA_BRANCH=$(git ls-remote --symref https://github.com/imfuxiao/librime-lua HEAD | awk '/^ref:/ {sub("refs/heads/","",$2); print $2; exit}')
-echo "librime-lua default branch: ${LUA_BRANCH}"
+# The plugin must ship the Lua interpreter sources in src/lib/lua (iOS has no system Lua).
+LUA_BRANCH=""
+for b in main-iOS thirdparty-iOS thirdparty master; do
+  echo "--- trying librime-lua branch: $b"
+  rm -rf ${RIME_ROOT}/librime/plugins/lua
+  if ${RIME_ROOT}/librime/install-plugins.sh imfuxiao/librime-lua@$b; then
+    if [[ -d ${RIME_ROOT}/librime/plugins/lua/src/lib/lua ]]; then
+      LUA_BRANCH=$b
+      break
+    else
+      echo "branch $b has no src/lib/lua, skipping"
+    fi
+  fi
+done
+echo "librime-lua branch used: ${LUA_BRANCH}"
 test -n "${LUA_BRANCH}"
-${RIME_ROOT}/librime/install-plugins.sh imfuxiao/librime-lua@${LUA_BRANCH}
 echo "--- librime-lua commit"
 git -C ${RIME_ROOT}/librime/plugins/lua log -1 --format='%H %cd %s' || true
 echo "--- librime-lua layout"
 ls -la ${RIME_ROOT}/librime/plugins/lua ${RIME_ROOT}/librime/plugins/lua/src ${RIME_ROOT}/librime/plugins/lua/src/lib 2>&1 | head -60 || true
+echo "--- bundled lua sources (src/lib/lua)"
+ls ${RIME_ROOT}/librime/plugins/lua/src/lib/lua | head -80 || true
 rm -rf ${RIME_ROOT}/librime/src/rime/lua && \
   mkdir ${RIME_ROOT}/librime/src/rime/lua && \
   cp -R ${RIME_ROOT}/librime/plugins/lua/src/* ${RIME_ROOT}/librime/src/rime/lua && \
@@ -445,6 +459,7 @@ MODULE
 # BOOST_ROOT is prepared by the workflow: .boost/dest/{include,lib}
 export BOOST_ROOT=${RIME_ROOT}/.boost/dest
 export PLATFORM=OS64
+export MINVERSION=26
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
 ls -la ${BOOST_ROOT} ${BOOST_ROOT}/lib
 make xcode/ios/deps
