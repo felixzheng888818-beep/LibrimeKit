@@ -1,72 +1,63 @@
 name: Build LibrimeKit
 
-# Manual only: Actions tab > "Build LibrimeKit" > Run workflow.
+# Recon mode: prints information only, does not build anything.
 on:
   workflow_dispatch:
 
 jobs:
-  build:
-    # Apple-silicon runner with Xcode 27 (arm64 only).
+  recon:
     runs-on: xcode-27
-    timeout-minutes: 240
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
-      - name: Checkout (no submodules yet)
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: false
 
-      - name: Prepare logs and tool versions
+      - name: Collect boost-iosx information
         run: |
           mkdir -p logs
           {
-            xcodebuild -version
-            cmake --version || true
-            git --version
-          } 2>&1 | tee logs/tools.log
+            echo "##### imfuxiao/boost-iosx refs"
+            git ls-remote https://github.com/imfuxiao/boost-iosx || true
 
-      - name: Fetch librime submodule
-        run: git submodule update --init librime 2>&1 | tee logs/librime-submodule.log
+            echo; echo "##### full clone of imfuxiao/boost-iosx"
+            git clone https://github.com/imfuxiao/boost-iosx.git b-imf || true
+            git -C b-imf branch -r || true
+            echo "-- is the old pinned commit anywhere?"
+            git -C b-imf cat-file -t d7517e224979c03d85b7dd44b605add1fd846590 || echo "not found"
+            echo "-- last 8 commits"
+            git -C b-imf log -8 --format='%h %cd %s' || true
 
-      # The boost-iosx commit pinned by this repo no longer exists upstream,
-      # so use the current default branch instead.
-      - name: Fetch boost-iosx (current default branch)
+            echo; echo "##### scripts/ listing"
+            ls -la b-imf/scripts || true
+
+            echo; echo "##### versions.json"
+            cat b-imf/versions.json || true
+            echo; echo "##### LOCATIONS"
+            cat b-imf/LOCATIONS || true
+
+            echo; echo "##### scripts/build.sh (first 400 lines)"
+            head -400 b-imf/scripts/build.sh || true
+
+            echo; echo "##### README.md (first 220 lines)"
+            head -220 b-imf/README.md || true
+          } > logs/recon-boost.log 2>&1
+
+      - name: Collect librime information
         run: |
-          git rm -r --cached boost-iosx 2>/dev/null || true
-          rm -rf boost-iosx
-          git clone --depth 1 https://github.com/imfuxiao/boost-iosx.git boost-iosx
+          git submodule update --init librime
           {
-            echo "== commit =="; git -C boost-iosx log -1 --format='%H %cd %s'
-            echo "== top-level files =="; ls -la boost-iosx
-            echo "== Makefile (first 60 lines) =="; head -60 boost-iosx/Makefile 2>&1
-          } 2>&1 | tee logs/boost-iosx-info.log
-
-      # The root Makefile re-runs `git submodule update --init`, which would
-      # try to restore the deleted boost-iosx commit. Remove that line.
-      - name: Patch Makefile
-        run: sed -i '/git submodule update --init/d' Makefile
-
-      - name: Install build tools
-        run: brew install cmake || true
-
-      - name: Build Boost
-        run: make boost-build 2>&1 | tee logs/boost.log
-
-      - name: Build Librime (with Lua)
-        run: make librime-build 2>&1 | tee logs/librime.log
-
-      - name: Package frameworks
-        run: |
-          ls -la Frameworks
-          tar -acf Frameworks.tgz Frameworks
-
-      - name: Upload frameworks
-        uses: actions/upload-artifact@v4
-        with:
-          name: librimekit-frameworks
-          path: Frameworks.tgz
+            echo "##### Boost usage in librime CMake files"
+            grep -rn -i "boost" librime/CMakeLists.txt librime/src/CMakeLists.txt librime/cmake/*.cmake 2>/dev/null | head -80
+            echo; echo "##### librime deps.mk"
+            cat librime/deps.mk
+            echo; echo "##### librime install-boost.sh (first 60 lines)"
+            head -60 librime/install-boost.sh
+          } > logs/recon-librime.log 2>&1 || true
 
       - name: Upload logs
         if: always()
