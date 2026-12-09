@@ -13,21 +13,43 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Checkout (with submodules)
+      - name: Checkout (no submodules yet)
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
 
-      - name: Tool versions
+      - name: Prepare logs and tool versions
         run: |
-          xcodebuild -version
-          cmake --version || true
-          git --version
+          mkdir -p logs
+          {
+            xcodebuild -version
+            cmake --version || true
+            git --version
+          } 2>&1 | tee logs/tools.log
+
+      - name: Fetch librime submodule
+        run: git submodule update --init librime 2>&1 | tee logs/librime-submodule.log
+
+      # The boost-iosx commit pinned by this repo no longer exists upstream,
+      # so use the current default branch instead.
+      - name: Fetch boost-iosx (current default branch)
+        run: |
+          git rm -r --cached boost-iosx 2>/dev/null || true
+          rm -rf boost-iosx
+          git clone --depth 1 https://github.com/imfuxiao/boost-iosx.git boost-iosx
+          {
+            echo "== commit =="; git -C boost-iosx log -1 --format='%H %cd %s'
+            echo "== top-level files =="; ls -la boost-iosx
+            echo "== Makefile (first 60 lines) =="; head -60 boost-iosx/Makefile 2>&1
+          } 2>&1 | tee logs/boost-iosx-info.log
+
+      # The root Makefile re-runs `git submodule update --init`, which would
+      # try to restore the deleted boost-iosx commit. Remove that line.
+      - name: Patch Makefile
+        run: sed -i '/git submodule update --init/d' Makefile
 
       - name: Install build tools
-        run: |
-          brew install cmake || true
-          mkdir -p logs
+        run: brew install cmake || true
 
       - name: Build Boost
         run: make boost-build 2>&1 | tee logs/boost.log
