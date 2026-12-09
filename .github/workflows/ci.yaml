@@ -1,29 +1,41 @@
 name: Build LibrimeKit
 
-# Step 1 of 2: build only Boost (device arm64) with the upstream boost-iosx script.
+# Boost (ios arm64) + librime with Lua, device only, on the xcode-27 runner.
+# Needs librimeBuild-device.sh at the repository root.
 on:
   workflow_dispatch:
 
 jobs:
-  boost:
+  build:
     runs-on: xcode-27
-    timeout-minutes: 150
+    timeout-minutes: 240
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     defaults:
       run:
         shell: bash
     steps:
+      - name: Checkout (no submodules yet)
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
       - name: Tool versions
         run: |
           mkdir -p logs
           {
-            xcode-select -p
             xcodebuild -version
             clang++ --version | head -1
             cmake --version | head -1
+            ls -la librimeBuild-device.sh
           } 2>&1 | tee logs/tools.log
+
+      - name: Fetch librime submodule
+        run: git submodule update --init librime 2>&1 | tee logs/librime-submodule.log
 
       - name: Fetch upstream boost-iosx
         run: |
+          rm -rf boost-iosx
           git clone --depth 1 https://github.com/apotocki/boost-iosx.git boost-iosx
           git -C boost-iosx log -1 --format='%H %cd %s' | tee logs/boost-iosx-commit.log
 
@@ -35,28 +47,46 @@ jobs:
           set -o pipefail
           scripts/build.sh -l=atomic,filesystem,regex -p=ios 2>&1 | tee ../logs/boost-build.log
 
-      - name: Show what was produced
+      - name: Prepare BOOST_ROOT for librime
+        run: |
+          set -ex
+          mkdir -p .boost/dest/lib .boost/dest/include
+          ln -sfn "$PWD/boost-iosx/frameworks/Headers/boost" .boost/dest/include/boost
+          for l in atomic filesystem regex; do
+            cp "boost-iosx/frameworks/boost_${l}.xcframework/ios-arm64/libboost_${l}.a" .boost/dest/lib/
+          done
+          # Boost.System is header-only now; librime still asks for the library, so give it an empty one.
+          echo 'int boost_system_stub_symbol = 0;' > /tmp/stub.c
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -c /tmp/stub.c -o /tmp/stub.o
+          ar rcs .boost/dest/lib/libboost_system.a /tmp/stub.o
+          ls -la .boost/dest/lib
+          test -f .boost/dest/include/boost/version.hpp && grep "define BOOST_LIB_VERSION" .boost/dest/include/boost/version.hpp
+
+      - name: Build librime (device, with Lua)
+        run: |
+          set -o pipefail
+          chmod +x librimeBuild-device.sh
+          ./librimeBuild-device.sh 2>&1 | tee logs/librime.log
+
+      - name: Collect CMake diagnostics
         if: always()
         run: |
-          {
-            echo "== frameworks/ =="
-            ls -la boost-iosx/frameworks || true
-            echo; echo "== xcframework layout =="
-            find boost-iosx/frameworks -maxdepth 3 | sort | head -80 || true
-            echo; echo "== sizes =="
-            du -sh boost-iosx/frameworks/* 2>/dev/null || true
-            echo; echo "== ICU download =="
-            ls -la boost-iosx/Pods 2>/dev/null || true
-          } 2>&1 | tee logs/produced.log
+          mkdir -p logs/cmake
+          find librime -maxdepth 6 \( -name CMakeError.log -o -name CMakeOutput.log -o -name CMakeConfigureLog.yaml \) -print0 2>/dev/null \
+            | while IFS= read -r -d '' f; do cp "$f" "logs/cmake/$(echo "$f" | tr '/' '_')"; done || true
+          ls -la logs/cmake || true
 
-      - name: Package Boost frameworks
-        run: tar -acf boost-frameworks.tgz -C boost-iosx frameworks
+      - name: Package frameworks
+        run: |
+          cp -R boost-iosx/frameworks/boost_*.xcframework Frameworks/
+          ls -la Frameworks
+          tar -acf Frameworks.tgz Frameworks
 
-      - name: Upload Boost frameworks
+      - name: Upload frameworks
         uses: actions/upload-artifact@v4
         with:
-          name: boost-frameworks
-          path: boost-frameworks.tgz
+          name: librimekit-frameworks
+          path: Frameworks.tgz
 
       - name: Upload logs
         if: always()
