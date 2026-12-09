@@ -1,63 +1,62 @@
 name: Build LibrimeKit
 
-# Recon mode: prints information only, does not build anything.
+# Step 1 of 2: build only Boost (device arm64) with the upstream boost-iosx script.
 on:
   workflow_dispatch:
 
 jobs:
-  recon:
+  boost:
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: false
-
-      - name: Collect boost-iosx information
+      - name: Tool versions
         run: |
           mkdir -p logs
           {
-            echo "##### imfuxiao/boost-iosx refs"
-            git ls-remote https://github.com/imfuxiao/boost-iosx || true
+            xcode-select -p
+            xcodebuild -version
+            clang++ --version | head -1
+            cmake --version | head -1
+          } 2>&1 | tee logs/tools.log
 
-            echo; echo "##### full clone of imfuxiao/boost-iosx"
-            git clone https://github.com/imfuxiao/boost-iosx.git b-imf || true
-            git -C b-imf branch -r || true
-            echo "-- is the old pinned commit anywhere?"
-            git -C b-imf cat-file -t d7517e224979c03d85b7dd44b605add1fd846590 || echo "not found"
-            echo "-- last 8 commits"
-            git -C b-imf log -8 --format='%h %cd %s' || true
-
-            echo; echo "##### scripts/ listing"
-            ls -la b-imf/scripts || true
-
-            echo; echo "##### versions.json"
-            cat b-imf/versions.json || true
-            echo; echo "##### LOCATIONS"
-            cat b-imf/LOCATIONS || true
-
-            echo; echo "##### scripts/build.sh (first 400 lines)"
-            head -400 b-imf/scripts/build.sh || true
-
-            echo; echo "##### README.md (first 220 lines)"
-            head -220 b-imf/README.md || true
-          } > logs/recon-boost.log 2>&1
-
-      - name: Collect librime information
+      - name: Fetch upstream boost-iosx
         run: |
-          git submodule update --init librime
+          git clone --depth 1 https://github.com/apotocki/boost-iosx.git boost-iosx
+          git -C boost-iosx log -1 --format='%H %cd %s' | tee logs/boost-iosx-commit.log
+
+      - name: Build Boost (ios arm64 only; atomic, filesystem, regex)
+        working-directory: boost-iosx
+        env:
+          ICU4C_DOWNLOAD: "1"
+        run: |
+          set -o pipefail
+          scripts/build.sh -l=atomic,filesystem,regex -p=ios 2>&1 | tee ../logs/boost-build.log
+
+      - name: Show what was produced
+        if: always()
+        run: |
           {
-            echo "##### Boost usage in librime CMake files"
-            grep -rn -i "boost" librime/CMakeLists.txt librime/src/CMakeLists.txt librime/cmake/*.cmake 2>/dev/null | head -80
-            echo; echo "##### librime deps.mk"
-            cat librime/deps.mk
-            echo; echo "##### librime install-boost.sh (first 60 lines)"
-            head -60 librime/install-boost.sh
-          } > logs/recon-librime.log 2>&1 || true
+            echo "== frameworks/ =="
+            ls -la boost-iosx/frameworks || true
+            echo; echo "== xcframework layout =="
+            find boost-iosx/frameworks -maxdepth 3 | sort | head -80 || true
+            echo; echo "== sizes =="
+            du -sh boost-iosx/frameworks/* 2>/dev/null || true
+            echo; echo "== ICU download =="
+            ls -la boost-iosx/Pods 2>/dev/null || true
+          } 2>&1 | tee logs/produced.log
+
+      - name: Package Boost frameworks
+        run: tar -acf boost-frameworks.tgz -C boost-iosx frameworks
+
+      - name: Upload Boost frameworks
+        uses: actions/upload-artifact@v4
+        with:
+          name: boost-frameworks
+          path: boost-frameworks.tgz
 
       - name: Upload logs
         if: always()
